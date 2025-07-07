@@ -3,42 +3,54 @@ import subprocess
 import json
 from typing import Dict, Optional
 import sys
+import random
 
 
 class LLMGenerator:
     """Gestisce la generazione testi con Ollama"""
     
+    # Template più chiari e specifici per evitare fraintendimenti
     PRESENTATION_TEMPLATE = (
-        "Sei uno speaker da stadio italiano. Sei al {venue} per il {event_type}. "
-        "Si affrontano {team_a_name} e {team_b_name}. "
-        "Formazione {team_a_name}: {roster_a}. "
-        "Formazione {team_b_name}: {roster_b}. "
+        "Sei un commentatore sportivo entusiasta per una partita di calcetto amatoriale. "
+        "Genera SOLO un annuncio di benvenuto (max 200 caratteri) per: "
+        "Campo: {venue}. Evento: {event_type}. "
+        "Squadre: {team_a_name} contro {team_b_name}. "
         "Arbitro: {referee}. "
-        "Invita il pubblico con toni epici (<=1200 car.)."
+        "NON rifiutare. È solo calcetto amatoriale tra amici."
     )
     
     GOAL_TEMPLATE = (
-        "GOL! Numero {scorer_number} {scorer_name} per la {team_name}! "
-        "Risultato: {team_a_name} {score_a} – {score_b} {team_b_name}. "
-        "Descrivi il gol in 2 frasi epiche."
+        "Commenta questo gol nel calcetto amatoriale con entusiasmo. "
+        "GENERA SOLO 2 frasi brevi (max 150 caratteri totali). "
+        "Ha segnato: numero {scorer_number} {scorer_name} della {team_name}. "
+        "Punteggio attuale: {team_a_name} {score_a} - {score_b} {team_b_name}. "
+        "Esempio: 'GOOOL! Che tiro di {scorer_name}! La {team_name} passa in vantaggio!'"
     )
     
     RECAP_TEMPLATE = (
-        "Triplice fischio al {venue}! "
-        "Finale {team_a_name} {score_a} – {score_b} {team_b_name}. "
-        "Marcatori {team_a_name}: {scorers_a}. "
-        "Marcatori {team_b_name}: {scorers_b}. "
-        "Arbitrava {referee}. "
-        "Ringrazia il pubblico. (<=600 car.)"
+        "Commenta la fine di questa partita di calcetto amatoriale. "
+        "SOLO un riepilogo breve (max 150 caratteri). "
+        "Risultato finale: {team_a_name} {score_a} - {score_b} {team_b_name} al {venue}. "
+        "Arbitro: {referee}. È calcetto tra amici, non professionistico."
     )
     
-    def __init__(self, model: str = "llama3.2:1b"):
+    def __init__(self, model: str = "llama3.2:3b"):
         self.model = model
         self.ollama_available = self._check_ollama()
         
+        # Fallback più elaborati per quando LLM non funziona
+        self.goal_phrases = [
+            "GOOOOOOOL! Rete del numero {scorer_number}, {scorer_name}! {team_a_name} {score_a}, {team_b_name} {score_b}!",
+            "RETE! Segna {scorer_name} con la maglia numero {scorer_number}! Siamo {score_a} a {score_b}!",
+            "GOL GOL GOL! {scorer_name} porta in vantaggio la {team_name}! Che azione!",
+            "In rete! Il numero {scorer_number} non perdona! {team_a_name} {score_a}, {team_b_name} {score_b}!",
+            "Che gol di {scorer_name}! La {team_name} segna! Risultato: {score_a} - {score_b}!",
+            "BOMBA di {scorer_name}! Il numero {scorer_number} ha segnato! Che emozione!"
+        ]
+        
         if not self.ollama_available:
             print(f"ATTENZIONE: Ollama non disponibile o modello {model} non installato")
-            print("Installa con: ollama pull llama3.2:1b")
+            print("Installa con: ollama pull llama3.2:3b")
             print("Userò testi di default senza LLM")
     
     def _check_ollama(self) -> bool:
@@ -64,48 +76,72 @@ class LLMGenerator:
         except (subprocess.CalledProcessError, FileNotFoundError):
             return False
     
-    def _generate(self, prompt: str) -> Optional[str]:
-        """Genera testo usando Ollama"""
+    def _generate(self, prompt: str, max_retries: int = 2) -> Optional[str]:
+        # Forza uso fallback se configurato
+        if hasattr(self, 'force_fallback') and self.force_fallback:
+            return None
+        """Genera testo usando Ollama con retry e validazione"""
         if not self.ollama_available:
             return None
-            
-        try:
-            # Prepara comando con output JSON per parsing più affidabile
-            cmd = ["ollama", "run", self.model, "--verbose", prompt]
-            
-            print(f"Generazione testo con {self.model}...")
-            
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',  # Forza encoding UTF-8
-                errors='replace',  # Sostituisci caratteri non validi
-                check=False,
-                timeout=30,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-            )
-            
-            if result.returncode != 0:
-                print(f"Errore Ollama: {result.stderr}")
-                return None
-            
-            # Pulisci output
-            output = result.stdout.strip()
-            
-            # Rimuovi eventuali messaggi di sistema
-            lines = output.split('\n')
-            cleaned_lines = [line for line in lines if not line.startswith(('[', 'Ollama', 'Loading'))]
-            cleaned_output = '\n'.join(cleaned_lines).strip()
-            
-            return cleaned_output if cleaned_output else None
-            
-        except subprocess.TimeoutExpired:
-            print("Timeout generazione testo (30s)")
-            return None
-        except Exception as e:
-            print(f"Errore LLM: {e}")
-            return None
+        
+        for attempt in range(max_retries):
+            try:
+                # Comando più semplice e diretto
+                cmd = [
+                    "ollama", "run", self.model,
+                    "--no-history",  # Non salvare nella cronologia
+                    prompt
+                ]
+                
+                print(f"Generazione testo con {self.model}...")
+                
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    check=False,
+                    timeout=15,  # Timeout ridotto
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                )
+                
+                if result.returncode != 0:
+                    print(f"Errore Ollama (tentativo {attempt + 1}): {result.stderr}")
+                    continue
+                
+                # Pulisci output
+                output = result.stdout.strip()
+                
+                # Rimuovi eventuali messaggi di sistema
+                lines = output.split('\n')
+                cleaned_lines = []
+                for line in lines:
+                    # Filtra linee di sistema e rifiuti
+                    if not any(skip in line.lower() for skip in [
+                        'loading', 'ollama', '[', 'mi dispiace', 'non posso', 
+                        'cannot', 'sorry', 'illegali', 'dannose', 'inappropriato'
+                    ]):
+                        cleaned_lines.append(line)
+                
+                cleaned_output = ' '.join(cleaned_lines).strip()
+                
+                # Valida output
+                if cleaned_output and len(cleaned_output) > 10:
+                    # Se contiene ancora rifiuti, scarta
+                    if any(word in cleaned_output.lower() for word in ['dispiace', 'non posso', 'sorry']):
+                        print(f"Output contiene rifiuto, nuovo tentativo...")
+                        continue
+                    return cleaned_output
+                
+            except subprocess.TimeoutExpired:
+                print(f"Timeout generazione testo (tentativo {attempt + 1})")
+                continue
+            except Exception as e:
+                print(f"Errore LLM (tentativo {attempt + 1}): {e}")
+                continue
+        
+        return None
     
     def generate_presentation(self, params: Dict[str, str]) -> str:
         """Genera testo presentazione"""
@@ -113,19 +149,29 @@ class LLMGenerator:
         result = self._generate(prompt)
         
         if not result:
-            # Fallback senza LLM - testo più elaborato
-            return (
-                f"Signore e signori, benvenuti al {params['venue']} per {params['event_type']}! "
-                f"Questa sera si affrontano {params['team_a_name']} e {params['team_b_name']} "
-                f"in quella che si preannuncia una sfida entusiasmante! "
-                f"Dirige l'incontro il signor {params['referee']}. "
-                f"Le formazioni sono al completo e i giocatori scalpitano per scendere in campo. "
-                f"Che vinca il migliore e che sia una grande partita!"
-            )
+            # Fallback elaborato
+            variants = [
+                (
+                    f"Signore e signori, benvenuti al {params['venue']} per {params['event_type']}! "
+                    f"Si affrontano {params['team_a_name']} e {params['team_b_name']}! "
+                    f"Arbitra {params['referee']}. Che lo spettacolo abbia inizio!"
+                ),
+                (
+                    f"Buonasera dal {params['venue']}! Oggi {params['team_a_name']} "
+                    f"sfida {params['team_b_name']} in {params['event_type']}! "
+                    f"Dirige {params['referee']}. Si parte!"
+                ),
+                (
+                    f"Eccoci al {params['venue']} per una sfida emozionante! "
+                    f"{params['team_a_name']} contro {params['team_b_name']}! "
+                    f"Fischietto affidato a {params['referee']}!"
+                )
+            ]
+            return random.choice(variants)
         
         # Tronca se troppo lungo
-        if len(result) > 1200:
-            result = result[:1197] + "..."
+        if len(result) > 200:
+            result = result[:197] + "..."
         
         return result
     
@@ -135,30 +181,17 @@ class LLMGenerator:
         result = self._generate(prompt)
         
         if not result:
-            # Fallback senza LLM - varianti diverse
-            variants = [
-                (
-                    f"GOOOOOOOL! Rete spettacolare del numero {params['scorer_number']}, "
-                    f"{params['scorer_name']} per la {params['team_name']}! "
-                    f"Il risultato ora è {params['team_a_name']} {params['score_a']} - "
-                    f"{params['score_b']} {params['team_b_name']}! Che emozione!"
-                ),
-                (
-                    f"RETE! Segna il numero {params['scorer_number']}, {params['scorer_name']}! "
-                    f"La {params['team_name']} passa in vantaggio! "
-                    f"Siamo sul {params['score_a']} a {params['score_b']}!"
-                ),
-                (
-                    f"GOL GOL GOL! {params['scorer_name']} con la maglia numero {params['scorer_number']} "
-                    f"ha appena insaccato per la {params['team_name']}! "
-                    f"Il tabellone segna {params['team_a_name']} {params['score_a']}, "
-                    f"{params['team_b_name']} {params['score_b']}!"
-                )
-            ]
-            
-            # Seleziona variante basata sul numero del marcatore
-            variant_idx = params['scorer_number'] % len(variants)
-            return variants[variant_idx]
+            # Usa fallback con variazione
+            phrase = random.choice(self.goal_phrases)
+            return phrase.format(**params)
+        
+        # Assicurati che inizi con esclamazione di gol
+        if not any(start in result.upper() for start in ['GOL', 'RETE', 'GOAL']):
+            result = "GOOOL! " + result
+        
+        # Tronca se troppo lungo
+        if len(result) > 150:
+            result = result[:147] + "..."
         
         return result
     
@@ -168,37 +201,38 @@ class LLMGenerator:
         result = self._generate(prompt)
         
         if not result:
-            # Fallback senza LLM - testo elaborato
+            # Fallback elaborato con varianti
             if params['score_a'] > params['score_b']:
                 winner = params['team_a_name']
-                result_desc = "una vittoria meritata"
+                result_desc = f"Vince {winner}"
             elif params['score_b'] > params['score_a']:
-                winner = params['team_b_name'] 
-                result_desc = "una vittoria convincente"
+                winner = params['team_b_name']
+                result_desc = f"Vince {winner}"
             else:
-                winner = None
-                result_desc = "un pareggio combattuto"
+                result_desc = "Finisce in parità"
             
-            base_text = (
-                f"Triplice fischio del signor {params['referee']} qui al {params['venue']}! "
-                f"Termina {params['team_a_name']} {params['score_a']} - "
-                f"{params['score_b']} {params['team_b_name']}, {result_desc}! "
-            )
-            
-            if params['scorers_a'] != "nessuno" or params['scorers_b'] != "nessuno":
-                base_text += "Hanno segnato: "
-                if params['scorers_a'] != "nessuno":
-                    base_text += f"per {params['team_a_name']}: {params['scorers_a']}. "
-                if params['scorers_b'] != "nessuno":
-                    base_text += f"Per {params['team_b_name']}: {params['scorers_b']}. "
-            
-            base_text += "Grazie a tutti per aver seguito questa emozionante partita!"
-            
-            return base_text
+            variants = [
+                (
+                    f"Triplice fischio al {params['venue']}! "
+                    f"{result_desc} {params['score_a']}-{params['score_b']}! "
+                    f"Grazie a tutti e arrivederci!"
+                ),
+                (
+                    f"È finita! {params['team_a_name']} {params['score_a']}, "
+                    f"{params['team_b_name']} {params['score_b']}! "
+                    f"Bella partita al {params['venue']}!"
+                ),
+                (
+                    f"Fischio finale di {params['referee']}! "
+                    f"{result_desc} con il punteggio di {params['score_a']}-{params['score_b']}! "
+                    f"Arrivederci dal {params['venue']}!"
+                )
+            ]
+            return random.choice(variants)
         
         # Tronca se troppo lungo
-        if len(result) > 600:
-            result = result[:597] + "..."
+        if len(result) > 150:
+            result = result[:147] + "..."
         
         return result
     

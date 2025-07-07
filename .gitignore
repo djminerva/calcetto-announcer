@@ -58,3 +58,6 @@ test_output.wav
 *.temp
 temp/
 tmp/
+
+# Cache TTS
+cache/
