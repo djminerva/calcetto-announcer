@@ -1,0 +1,27 @@
+calcetto-announcer/
+├── src/
+│   └── calcetto_announcer/
+│       ├── __init__.py
+│       ├── gui.py
+│       ├── tts.py
+│       ├── llm.py
+│       ├── models.py
+│       ├── storage.py
+│       └── resources/
+│           ├── ball.png
+│           └── icon.ico
+├── data/
+│   └── teams/
+├── voices/
+│   └── telecronista.wav
+├── tests/
+│   ├── __init__.py
+│   ├── test_models.py
+│   ├── test_storage.py
+│   └── test_llm.py
+├── build/
+├── main.py
+├── environment.yml
+├── requirements.txt
+├── calcetto_announcer.spec
+└── README.md
