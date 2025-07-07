@@ -38,16 +38,6 @@ class LLMGenerator:
         self.model = model
         self.ollama_available = self._check_ollama()
         
-        # Fallback più elaborati per quando LLM non funziona
-        self.goal_phrases = [
-            "GOOOOOOOL! Rete del numero {scorer_number}, {scorer_name}! {team_a_name} {score_a}, {team_b_name} {score_b}!",
-            "RETE! Segna {scorer_name} con la maglia numero {scorer_number}! Siamo {score_a} a {score_b}!",
-            "GOL GOL GOL! {scorer_name} porta in vantaggio la {team_name}! Che azione!",
-            "In rete! Il numero {scorer_number} non perdona! {team_a_name} {score_a}, {team_b_name} {score_b}!",
-            "Che gol di {scorer_name}! La {team_name} segna! Risultato: {score_a} - {score_b}!",
-            "BOMBA di {scorer_name}! Il numero {scorer_number} ha segnato! Che emozione!"
-        ]
-        
         if not self.ollama_available:
             print(f"ATTENZIONE: Ollama non disponibile o modello {model} non installato")
             print("Installa con: ollama pull llama3.2:3b")
@@ -76,20 +66,70 @@ class LLMGenerator:
         except (subprocess.CalledProcessError, FileNotFoundError):
             return False
     
+    def _get_dynamic_goal_phrase(self, params: Dict[str, str]) -> str:
+        """Genera frase dinamica per gol considerando il contesto"""
+        scorer_name = params['scorer_name']
+        team_name = params['team_name']
+        score_a = params['score_a']
+        score_b = params['score_b']
+        team_a_name = params['team_a_name']
+        team_b_name = params['team_b_name']
+        
+        # Determina la situazione
+        if team_name == team_a_name:
+            team_score = score_a
+            opponent_score = score_b
+        else:
+            team_score = score_b
+            opponent_score = score_a
+        
+        # Frasi base sempre con il nome del giocatore
+        if team_score > opponent_score:
+            # Vantaggio o aumento vantaggio
+            if team_score - opponent_score == 1:
+                phrases = [
+                    f"GOOOOOOOL! {scorer_name} porta in vantaggio la {team_name}! {team_a_name} {score_a}, {team_b_name} {score_b}!",
+                    f"RETE! {scorer_name} regala il vantaggio alla {team_name}! Siamo {score_a} a {score_b}!",
+                    f"GOL GOL GOL! {scorer_name} firma il vantaggio della {team_name}! Che azione!"
+                ]
+            else:
+                phrases = [
+                    f"GOOOOOOOL! {scorer_name} allunga per la {team_name}! {team_a_name} {score_a}, {team_b_name} {score_b}!",
+                    f"RETE! {scorer_name} aumenta il vantaggio! Ora è {score_a} a {score_b}!",
+                    f"In rete {scorer_name}! La {team_name} vola sul {team_score} a {opponent_score}!"
+                ]
+        elif team_score == opponent_score:
+            # Pareggio
+            phrases = [
+                f"GOOOOOOOL! {scorer_name} riporta in parità la {team_name}! {score_a} pari!",
+                f"PAREGGIO! {scorer_name} ristabilisce l'equilibrio! {score_a} a {score_b}!",
+                f"GOL DEL PAREGGIO! {scorer_name} firma il {score_a} a {score_b}!",
+                f"RETE! {scorer_name} pareggia i conti! Siamo {score_a} pari!"
+            ]
+        else:
+            # Accorcia le distanze
+            phrases = [
+                f"GOOOOOOOL! {scorer_name} accorcia le distanze! {team_a_name} {score_a}, {team_b_name} {score_b}!",
+                f"RETE! {scorer_name} riapre la partita! Ora è {score_a} a {score_b}!",
+                f"GOL! {scorer_name} tiene vive le speranze della {team_name}! {score_a} - {score_b}!"
+            ]
+        
+        return random.choice(phrases)
+    
     def _generate(self, prompt: str, max_retries: int = 2) -> Optional[str]:
+        """Genera testo usando Ollama con retry e validazione"""
         # Forza uso fallback se configurato
         if hasattr(self, 'force_fallback') and self.force_fallback:
             return None
-        """Genera testo usando Ollama con retry e validazione"""
+            
         if not self.ollama_available:
             return None
         
         for attempt in range(max_retries):
             try:
-                # Comando più semplice e diretto
+                # Comando corretto senza flag non supportati
                 cmd = [
                     "ollama", "run", self.model,
-                    "--no-history",  # Non salvare nella cronologia
                     prompt
                 ]
                 
@@ -181,9 +221,8 @@ class LLMGenerator:
         result = self._generate(prompt)
         
         if not result:
-            # Usa fallback con variazione
-            phrase = random.choice(self.goal_phrases)
-            return phrase.format(**params)
+            # Usa fallback dinamico che considera il contesto
+            return self._get_dynamic_goal_phrase(params)
         
         # Assicurati che inizi con esclamazione di gol
         if not any(start in result.upper() for start in ['GOL', 'RETE', 'GOAL']):
