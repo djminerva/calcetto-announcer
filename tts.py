@@ -3,12 +3,13 @@ import os
 import threading
 import queue
 import tempfile
-from typing import Optional
+from typing import Optional, List
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
 import torch
 import warnings
+import re
 from TTS.api import TTS
 from TTS.tts.configs.xtts_config import XttsConfig
 
@@ -21,6 +22,9 @@ warnings.filterwarnings("ignore", category=FutureWarning, module="TTS")
 
 class TTSPlayer:
     """Gestisce la sintesi vocale con Coqui XTTS"""
+    
+    # Limite di caratteri per XTTS v2 (ridotto per sicurezza)
+    MAX_CHARS = 200
     
     def __init__(self, model_name: str = "tts_models/multilingual/multi-dataset/xtts_v2"):
         self.model_name = model_name
@@ -52,7 +56,6 @@ class TTSPlayer:
             if cuda_available:
                 print(f"GPU CUDA rilevata: {torch.cuda.get_device_name(0)}")
                 print(f"Memoria GPU: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
-                # Usa GPU!
                 self.tts = TTS(self.model_name, gpu=True, progress_bar=True)
             else:
                 print("CUDA non disponibile, uso CPU (sarà più lento)")
@@ -98,10 +101,67 @@ class TTSPlayer:
         except:
             pass
     
+    def _split_text_intelligently(self, text: str) -> List[str]:
+        """Divide il testo in chunk intelligenti rispettando il limite di caratteri"""
+        if len(text) <= self.MAX_CHARS:
+            return [text]
+        
+        chunks = []
+        
+        # Prima prova a dividere per frasi complete (punto esclamativo o punto)
+        sentences = re.split(r'(?<=[.!?])\s*', text)
+        
+        current_chunk = ""
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+                
+            # Se la singola frase è troppo lunga, dividila
+            if len(sentence) > self.MAX_CHARS:
+                # Dividi per virgole o altri segni
+                parts = re.split(r'(?<=[,;:])\s*', sentence)
+                for part in parts:
+                    part = part.strip()
+                    if not part:
+                        continue
+                        
+                    if len(current_chunk) + len(part) + 1 <= self.MAX_CHARS:
+                        current_chunk += (" " + part if current_chunk else part)
+                    else:
+                        if current_chunk:
+                            chunks.append(current_chunk.strip())
+                        # Se anche la parte è troppo lunga, troncala
+                        if len(part) > self.MAX_CHARS:
+                            chunks.append(part[:self.MAX_CHARS-3] + "...")
+                            current_chunk = ""
+                        else:
+                            current_chunk = part
+            else:
+                # Se aggiungere questa frase supera il limite
+                if current_chunk and len(current_chunk) + len(sentence) + 1 > self.MAX_CHARS:
+                    chunks.append(current_chunk.strip())
+                    current_chunk = sentence
+                else:
+                    current_chunk += (" " + sentence if current_chunk else sentence)
+        
+        # Non dimenticare l'ultimo chunk
+        if current_chunk:
+            chunks.append(current_chunk.strip())
+        
+        # Rimuovi chunk che sono solo punteggiatura
+        chunks = [c for c in chunks if c and not all(ch in '.,;:!?' for ch in c)]
+        
+        # Log per debug
+        print(f"Testo diviso in {len(chunks)} parti:")
+        for i, chunk in enumerate(chunks):
+            print(f"  Parte {i+1}: '{chunk}' ({len(chunk)} caratteri)")
+        
+        return chunks
+    
     def _get_cache_key(self, text: str) -> str:
         """Genera chiave cache per il testo"""
         import hashlib
-        # Include parametri nel hash per cache più precisa
         params = f"{text}_{self.temperature}_{self.length_scale}_{self.speaker_wav}"
         return hashlib.md5(params.encode()).hexdigest()
     
@@ -111,7 +171,7 @@ class TTSPlayer:
         cache_path = os.path.join(self._cache_dir, f"{cache_key}.wav")
         
         if os.path.exists(cache_path):
-            print(f"Audio trovato in cache per: {text[:30]}...")
+            print(f"Audio trovato in cache")
             return cache_path
         return None
     
@@ -132,6 +192,7 @@ class TTSPlayer:
             print("TTS non inizializzato")
             return
             
+        # Non avviare se già in riproduzione
         if self._is_playing:
             print("Riproduzione già in corso")
             return
@@ -146,112 +207,135 @@ class TTSPlayer:
     def _synthesize_and_play(self, text: str) -> None:
         """Thread per sintesi e riproduzione"""
         try:
-            # Controlla cache
-            cached_path = self._get_cached_audio(text)
+            # Dividi il testo se necessario
+            text_chunks = self._split_text_intelligently(text)
             
-            if cached_path:
-                tmp_path = cached_path
-                from_cache = True
-            else:
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
-                    tmp_path = tmp_file.name
-                from_cache = False
-                
-                print(f"Generazione audio per: {text[:50]}...")
-                
-                # Ottimizzazioni per testi lunghi
-                if len(text) > 200:
-                    # Per testi lunghi, dividi in frasi più corte
-                    # ma per ora generiamo tutto insieme
-                    pass
-                
-                # Genera audio con parametri ottimizzati
-                generation_params = {
-                    "text": text,
-                    "language": self.language,
-                    "file_path": tmp_path,
-                    "temperature": self.temperature,
-                    "length_penalty": self.length_scale,
-                    "repetition_penalty": 5.0,  # Riduce ripetizioni
-                    "top_k": 50,
-                    "top_p": 0.85,
-                    "speed": 1.0  # Velocità normale
-                }
-                
-                if self.speaker_wav and os.path.exists(self.speaker_wav):
-                    generation_params["speaker_wav"] = self.speaker_wav
-                
-                # Genera con gestione warning lunghezza
-                import time
-                start_time = time.time()
-                
-                self.tts.tts_to_file(**generation_params)
-                
-                generation_time = time.time() - start_time
-                print(f"Audio generato in {generation_time:.1f} secondi")
-                
-                # Salva in cache se non troppo grande
-                if not from_cache and len(text) < 500:
-                    self._save_to_cache(text, tmp_path)
+            if not text_chunks:
+                print("Nessun testo da sintetizzare")
+                return
             
+            audio_files = []
+            
+            for i, chunk in enumerate(text_chunks):
+                if self._stop_event.is_set():
+                    break
+                
+                # Controlla cache
+                cached_path = self._get_cached_audio(chunk)
+                
+                if cached_path:
+                    audio_files.append((cached_path, True))  # True = dalla cache
+                else:
+                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
+                        tmp_path = tmp_file.name
+                    
+                    print(f"Generazione audio parte {i+1}/{len(text_chunks)}: {chunk[:50]}...")
+                    
+                    # Genera audio con parametri ottimizzati
+                    generation_params = {
+                        "text": chunk,
+                        "language": self.language,
+                        "file_path": tmp_path,
+                        "temperature": self.temperature,
+                        "length_penalty": self.length_scale,
+                        "repetition_penalty": 5.0,
+                        "top_k": 50,
+                        "top_p": 0.85,
+                        "speed": 1.0
+                    }
+                    
+                    if self.speaker_wav and os.path.exists(self.speaker_wav):
+                        generation_params["speaker_wav"] = self.speaker_wav
+                    
+                    try:
+                        self.tts.tts_to_file(**generation_params)
+                        audio_files.append((tmp_path, False))  # False = non dalla cache
+                        
+                        # Salva in cache se non troppo grande
+                        if len(chunk) < 150:
+                            self._save_to_cache(chunk, tmp_path)
+                    except Exception as e:
+                        print(f"Errore generazione chunk {i+1}: {e}")
+                        continue
+            
+            if not audio_files:
+                print("Nessun audio generato")
+                return
+            
+            # Riproduci tutti i chunk in sequenza
             print("Avvio riproduzione...")
             
-            # Riproduci audio
-            data, samplerate = sf.read(tmp_path)
-            
-            # Normalizza volume
-            data = data * 0.8  # Riduci leggermente per evitare clipping
-            
-            # Crea stream audio
-            event = threading.Event()
-            current_frame = 0
-            
-            def callback(outdata, frames, time, status):
-                nonlocal current_frame
-                
+            for i, (audio_path, from_cache) in enumerate(audio_files):
                 if self._stop_event.is_set():
-                    event.set()
-                    return
+                    break
                 
-                if self._is_paused:
-                    outdata.fill(0)
-                    return
+                print(f"Riproduzione parte {i+1}/{len(audio_files)}")
                 
-                if current_frame + frames > len(data):
-                    remaining = len(data) - current_frame
-                    if remaining > 0:
-                        if len(data.shape) == 1:
-                            outdata[:remaining, 0] = data[current_frame:]
-                            outdata[:remaining, 1] = data[current_frame:]
-                        else:
-                            outdata[:remaining] = data[current_frame:]
-                    outdata[remaining:].fill(0)
-                    event.set()
-                else:
-                    if len(data.shape) == 1:
-                        outdata[:, 0] = data[current_frame:current_frame + frames]
-                        outdata[:, 1] = data[current_frame:current_frame + frames]
-                    else:
-                        outdata[:] = data[current_frame:current_frame + frames]
-                    current_frame += frames
-            
-            # Usa sempre stereo output
-            stream = sd.OutputStream(
-                samplerate=samplerate,
-                channels=2,
-                callback=callback,
-                blocksize=2048
-            )
-            
-            with stream:
-                event.wait()
-            
-            # Pulisci file temporaneo solo se non è dalla cache
-            if not from_cache:
                 try:
-                    os.unlink(tmp_path)
-                except:
-                    pass
+                    # Riproduci audio
+                    data, samplerate = sf.read(audio_path)
+                    
+                    # Normalizza volume
+                    data = data * 0.8
+                    
+                    # Crea stream audio
+                    event = threading.Event()
+                    current_frame = 0
+                    
+                    def callback(outdata, frames, time, status):
+                        nonlocal current_frame
+                        
+                        if self._stop_event.is_set():
+                            event.set()
+                            return
+                        
+                        if self._is_paused:
+                            outdata.fill(0)
+                            return
+                        
+                        if current_frame + frames > len(data):
+                            remaining = len(data) - current_frame
+                            if remaining > 0:
+                                if len(data.shape) == 1:
+                                    outdata[:remaining, 0] = data[current_frame:]
+                                    outdata[:remaining, 1] = data[current_frame:]
+                                else:
+                                    outdata[:remaining] = data[current_frame:]
+                            outdata[remaining:].fill(0)
+                            event.set()
+                        else:
+                            if len(data.shape) == 1:
+                                outdata[:, 0] = data[current_frame:current_frame + frames]
+                                outdata[:, 1] = data[current_frame:current_frame + frames]
+                            else:
+                                outdata[:] = data[current_frame:current_frame + frames]
+                            current_frame += frames
+                    
+                    stream = sd.OutputStream(
+                        samplerate=samplerate,
+                        channels=2,
+                        callback=callback,
+                        blocksize=2048
+                    )
+                    
+                    with stream:
+                        event.wait()
+                    
+                    # Piccola pausa tra chunk per naturalezza
+                    if i < len(audio_files) - 1:
+                        threading.Event().wait(0.15)
+                        
+                except Exception as e:
+                    print(f"Errore riproduzione chunk {i+1}: {e}")
+                    continue
+            
+            # Pulisci file temporanei (non cache)
+            for path, from_cache in audio_files:
+                if not from_cache:
+                    try:
+                        os.unlink(path)
+                    except:
+                        pass
             
         except Exception as e:
             print(f"Errore TTS: {e}")

@@ -1,19 +1,138 @@
 """GUI module using PySide6"""
 import sys
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Dict
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QLabel, QGridLayout, QFileDialog,
     QMessageBox, QInputDialog, QGroupBox, QSizePolicy
 )
-from PySide6.QtCore import Qt, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QThread, Signal, Slot, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 
 from models import Match, Team, Player
 from tts import TTSPlayer
 from llm import LLMGenerator
 from storage import TeamStorage, MatchStorage
+
+
+class PresentationThread(QThread):
+    """Thread per presentazione con pause tra giocatori"""
+    speak_text = Signal(str)
+    finished = Signal()
+    wait_for_tts = Signal()  # Nuovo segnale per aspettare TTS
+    
+    def __init__(self, presentation_parts: Dict[str, List[str]], tts_player: TTSPlayer):
+        super().__init__()
+        self.parts = presentation_parts
+        self.tts_player = tts_player  # Riferimento al player TTS
+        self._stop = False
+        self._can_continue = True
+    
+    def run(self):
+        """Esegue la presentazione con pause appropriate"""
+        # Benvenuto
+        for text in self.parts.get('welcome', []):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            if not self._stop:
+                self.msleep(500)  # Piccola pausa dopo il completamento
+        
+        # Intro squadra A
+        for text in self.parts.get('team_a_intro', []):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            if not self._stop:
+                self.msleep(300)
+        
+        # Giocatori squadra A (con pause tra ogni giocatore)
+        for text in self.parts.get('team_a_players', []):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            if not self._stop:
+                self.msleep(800)  # Pausa tra giocatori
+        
+        if not self._stop and self.parts.get('team_a_players'):
+            self.msleep(1500)  # Pausa più lunga prima di squadra B
+        
+        # Intro squadra B
+        for text in self.parts.get('team_b_intro', []):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            if not self._stop:
+                self.msleep(300)
+        
+        # Giocatori squadra B
+        for text in self.parts.get('team_b_players', []):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            if not self._stop:
+                self.msleep(800)
+        
+        if not self._stop and self.parts.get('team_b_players'):
+            self.msleep(1500)  # Pausa prima del fischio
+        
+        # Inizio partita
+        for text in self.parts.get('start', []):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            if not self._stop:
+                self.msleep(200)
+        
+        self.finished.emit()
+    
+    def _wait_for_tts_completion(self):
+        """Aspetta che il TTS finisca di riprodurre"""
+        while not self._stop and self.tts_player.is_playing():
+            self.msleep(100)  # Controlla ogni 100ms
+    
+    def stop(self):
+        self._stop = True
+
+
+class RecapThread(QThread):
+    """Thread per riepilogo finale con parti multiple"""
+    speak_text = Signal(str)
+    finished = Signal()
+    
+    def __init__(self, recap_parts: List[str], tts_player: TTSPlayer):
+        super().__init__()
+        self.parts = recap_parts
+        self.tts_player = tts_player
+        self._stop = False
+    
+    def run(self):
+        """Esegue il riepilogo con pause tra le frasi"""
+        for i, text in enumerate(self.parts):
+            if self._stop:
+                break
+            self.speak_text.emit(text)
+            self._wait_for_tts_completion()
+            # Pausa tra frasi
+            if i < len(self.parts) - 1 and not self._stop:
+                self.msleep(700)
+        
+        self.finished.emit()
+    
+    def _wait_for_tts_completion(self):
+        """Aspetta che il TTS finisca di riprodurre"""
+        while not self._stop and self.tts_player.is_playing():
+            self.msleep(100)
+    
+    def stop(self):
+        self._stop = True
 
 
 class TTSThread(QThread):
@@ -27,6 +146,9 @@ class TTSThread(QThread):
     
     def run(self):
         self.tts_player.speak(self.text)
+        # Aspetta che finisca prima di emettere il segnale
+        while self.tts_player.is_playing():
+            self.msleep(100)
         self.finished.emit()
 
 
@@ -41,6 +163,8 @@ class CalcettoAnnouncerGUI(QMainWindow):
         self.team_storage = TeamStorage()
         self.match_storage = MatchStorage()
         self.current_tts_thread: Optional[TTSThread] = None
+        self.presentation_thread: Optional[PresentationThread] = None
+        self.recap_thread: Optional[RecapThread] = None
         
         # Verifica componenti
         self._check_components()
@@ -62,8 +186,8 @@ class CalcettoAnnouncerGUI(QMainWindow):
             QMessageBox.information(
                 None,
                 "Info LLM", 
-                "Ollama non disponibile o modello llama3.2:1b non installato.\n"
-                "Installa con: ollama pull llama3.2:1b\n"
+                "Ollama non disponibile o modello llama3.2:3b non installato.\n"
+                "Installa con: ollama pull llama3.2:3b\n"
                 "L'app userà testi predefiniti."
             )
     
@@ -159,6 +283,11 @@ class CalcettoAnnouncerGUI(QMainWindow):
         controls_layout.addStretch()
         
         main_layout.addLayout(controls_layout)
+        
+        # Status bar per mostrare stato
+        self.status_label = QLabel("Pronto")
+        self.status_label.setStyleSheet("QLabel { color: #666; padding: 5px; }")
+        main_layout.addWidget(self.status_label)
         
         # Aggiorna modello dati iniziale
         self._update_match_data()
@@ -269,6 +398,10 @@ class CalcettoAnnouncerGUI(QMainWindow):
         """Aggiorna visualizzazione punteggio"""
         self.score_label.setText(f"{self.match.score_a} - {self.match.score_b}")
     
+    def _update_status(self, text: str):
+        """Aggiorna la status bar"""
+        self.status_label.setText(text)
+    
     def score_goal(self, team: str, player_idx: int):
         """Gestisce segnatura di un gol"""
         if team == "A":
@@ -296,9 +429,20 @@ class CalcettoAnnouncerGUI(QMainWindow):
             
             text = self.llm_generator.generate_goal_text(params)
             self._speak_text(text)
+            self._update_status(f"Gol di {player.name}!")
     
     def generate_presentation(self):
-        """Genera e leggi presentazione"""
+        """Genera e leggi presentazione con pause tra giocatori"""
+        # Ferma presentazione precedente se in corso
+        if self.presentation_thread and self.presentation_thread.isRunning():
+            self.presentation_thread.stop()
+            self.presentation_thread.wait()
+        
+        # Ferma anche TTS se in corso
+        self.tts_player.stop()
+        
+        self._update_status("Generazione presentazione...")
+        
         params = {
             "venue": self.match.venue,
             "event_type": self.match.event_type,
@@ -309,13 +453,23 @@ class CalcettoAnnouncerGUI(QMainWindow):
             "referee": self.match.referee
         }
         
-        text = self.llm_generator.generate_presentation(params)
-        self._speak_text(text)
+        presentation_parts = self.llm_generator.generate_presentation(params)
+        
+        self._update_status("Inizio presentazione...")
+        
+        # Avvia thread presentazione passando il tts_player
+        self.presentation_thread = PresentationThread(presentation_parts, self.tts_player)
+        self.presentation_thread.speak_text.connect(self._speak_text_direct)
+        self.presentation_thread.finished.connect(lambda: self._update_status("Presentazione completata"))
+        self.presentation_thread.start()
     
     def end_match(self):
         """Genera riepilogo finale"""
+        self._update_status("Generazione riepilogo finale...")
+        
         params = {
             "venue": self.match.venue,
+            "event_type": self.match.event_type,
             "team_a_name": self.match.team_a.name,
             "team_b_name": self.match.team_b.name,
             "score_a": self.match.score_a,
@@ -325,8 +479,23 @@ class CalcettoAnnouncerGUI(QMainWindow):
             "referee": self.match.referee
         }
         
-        text = self.llm_generator.generate_recap(params)
-        self._speak_text(text)
+        recap_parts = self.llm_generator.generate_recap(params)
+        
+        # Ferma recap precedente se in corso
+        if self.recap_thread and self.recap_thread.isRunning():
+            self.recap_thread.stop()
+            self.recap_thread.wait()
+        
+        # Ferma anche TTS se in corso
+        self.tts_player.stop()
+        
+        self._update_status("Riepilogo finale...")
+        
+        # Avvia thread recap
+        self.recap_thread = RecapThread(recap_parts, self.tts_player)
+        self.recap_thread.speak_text.connect(self._speak_text_direct)
+        self.recap_thread.finished.connect(lambda: self._update_status("Partita terminata"))
+        self.recap_thread.start()
         
         # Salva log partita
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -357,7 +526,7 @@ class CalcettoAnnouncerGUI(QMainWindow):
         self.match_storage.save_match_log(match_data, f"match_{timestamp}")
     
     def _speak_text(self, text: str):
-        """Avvia TTS in thread separato"""
+        """Avvia TTS in thread separato (per gol e altri eventi singoli)"""
         if self.current_tts_thread and self.current_tts_thread.isRunning():
             self.tts_player.stop()
             self.current_tts_thread.wait()
@@ -365,17 +534,29 @@ class CalcettoAnnouncerGUI(QMainWindow):
         self.current_tts_thread = TTSThread(self.tts_player, text)
         self.current_tts_thread.start()
     
+    def _speak_text_direct(self, text: str):
+        """Avvia TTS direttamente (usato dai thread presentazione/recap)"""
+        self.tts_player.speak(text)
+    
     def play_audio(self):
         """Riprendi audio"""
         self.tts_player.resume()
+        self._update_status("Riproduzione ripresa")
     
     def pause_audio(self):
         """Pausa audio"""
         self.tts_player.pause()
+        self._update_status("In pausa")
     
     def stop_audio(self):
         """Ferma audio"""
         self.tts_player.stop()
+        # Ferma anche thread presentazione/recap se in corso
+        if self.presentation_thread and self.presentation_thread.isRunning():
+            self.presentation_thread.stop()
+        if self.recap_thread and self.recap_thread.isRunning():
+            self.recap_thread.stop()
+        self._update_status("Fermato")
     
     def save_team(self, team_id: str):
         """Salva formazione"""
