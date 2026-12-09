@@ -1,12 +1,18 @@
 # Calcetto Announcer
 
-Applicazione desktop Windows per annunci vocali di partite di calcetto con TTS e LLM locali.
+Applicazione desktop Windows che fa da speaker alle partite di calcetto: presenta le squadre, annuncia i gol e chiude con il riepilogo, con una voce sintetica in italiano.
+
+Funziona tutto sul computer, senza servizi a pagamento e senza inviare dati all'esterno:
+
+- **Testi** generati da un modello linguistico locale (Llama 3.2 tramite Ollama), con testi di riserva se il modello non è disponibile.
+- **Voce** sintetizzata con Coqui XTTS v2, anche con una voce personalizzata registrata da te.
+- **Interfaccia** PySide6 per formazioni, punteggio e comandi audio; formazioni e log delle partite salvati in JSON.
 
 ## Requisiti
 
 - Windows 10/11
 - Python 3.11+ (consigliato tramite Anaconda/Miniconda)
-- Ollama installato con modello Mistral
+- Ollama installato con il modello Llama 3.2
 - ~2GB spazio disco per modelli TTS
 
 ## Installazione
@@ -15,7 +21,7 @@ Applicazione desktop Windows per annunci vocali di partite di calcetto con TTS e
 
 ```bash
 # Clona repository
-git clone https://github.com/yourusername/calcetto-announcer.git
+git clone https://github.com/djminerva/calcetto-announcer.git
 cd calcetto-announcer
 
 # Crea ambiente conda
@@ -30,7 +36,7 @@ conda activate calcetto-announcer
 ```bash
 # Scarica Ollama da https://ollama.ai
 # Poi esegui:
-ollama pull llama3.2:1b
+ollama pull llama3.2:3b
 ```
 
 ### 3. Verifica installazione
@@ -150,7 +156,7 @@ Assicurati che Ollama sia installato e `ollama` sia nel PATH di sistema.
 ## Test
 
 ```bash
-pytest tests/
+pytest
 ```
 
 ## Licenza
